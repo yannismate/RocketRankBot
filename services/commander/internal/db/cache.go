@@ -23,6 +23,7 @@ type cacheDB struct {
 }
 
 type CacheDB interface {
+	tracker.SearchHistory
 	IsConnected() bool
 	FindCachedCommand(ctx context.Context, channelID string, commandName string) (*CachedCommand, bool, error)
 	FindCachedRank(ctx context.Context, platform RLPlatform, identifier string) (*tracker.Ranks, bool, error)

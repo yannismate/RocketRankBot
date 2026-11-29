@@ -7,8 +7,7 @@
     "cache": "localhost:6379"
   },
   "flareSolverr": {
-    "url": "http://localhost:8191",
-    "sessionMaxAgeSeconds": 7200
+    "url": "http://localhost:8191"
   },
   "ttl": {
     "commands": 600,
@@ -20,6 +19,6 @@
     "botUserName": "rocketrankbot"
   },
   "adminUserIds": ["71601484"],
-  "commandTimeoutSeconds": 8,
+  "commandTimeoutSeconds": 30,
   "commandPrefix": "!"
 }

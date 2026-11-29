@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -44,8 +43,12 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(newRootContext(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	ranks := tracker.New(ctx, cfg.FlareSolverr.URL, time.Duration(cfg.FlareSolverr.SessionMaxAgeSeconds)*time.Second)
-	defer ranks.Close()
+	ranks := tracker.New(cfg.FlareSolverr.URL, cacheDB)
+	defer func() {
+		if err := ranks.Close(); err != nil {
+			log.Ctx(ctx).Error().Err(err).Msg("Could not close rank client")
+		}
+	}()
 	twitchAPI := twitch.NewAPI(cfg, cacheDB)
 
 	botInstance := bot.NewBot(mainDB, cacheDB, cfg, twitchAPI, ranks)

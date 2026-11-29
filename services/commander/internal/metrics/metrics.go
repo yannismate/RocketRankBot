@@ -39,13 +39,21 @@ var (
 		Name: "commander_tracker_requests_total",
 		Help: "Number of rank lookups by outcome and error code",
 	}, []string{"outcome", "error_code"})
-	GaugeTrackerPrewarmedSessions = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "commander_tracker_prewarmed_sessions",
-		Help: "Number of successfully prewarmed, unexpired sessions, including busy sessions",
-	})
-	HistogramTrackerSessionRequests = promauto.NewHistogram(prometheus.HistogramOpts{
-		Name:    "commander_tracker_session_requests_on_replacement",
-		Help:    "Requests served by each replaced session, including prewarming and failed requests",
-		Buckets: prometheus.LinearBuckets(0, 10, 12),
-	})
+	CounterTrackerSolverRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "commander_tracker_solver_requests_total",
+		Help: "Number of FlareSolverr calls by command, outcome and error code",
+	}, []string{"command", "outcome", "error_code"})
+	HistogramTrackerSolverRequestTime = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "commander_tracker_solver_request_duration_seconds",
+		Help:    "Duration of FlareSolverr calls in seconds by command",
+		Buckets: prometheus.ExponentialBuckets(0.1, 2, 12),
+	}, []string{"command"})
+	CounterTrackerProfileSearches = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "commander_tracker_profile_searches_total",
+		Help: "Number of missing-profile search flows by outcome and error code",
+	}, []string{"outcome", "error_code"})
+	CounterTrackerCooldownSkips = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "commander_tracker_cooldown_skips_total",
+		Help: "Number of rank lookups skipped during provider cooldown by error code",
+	}, []string{"error_code"})
 )
