@@ -16,7 +16,7 @@ const (
 )
 
 var (
-	templateMessageNotFound = template.Must(template.New("playerNotFoundTemplate").Parse("Player {{ .PlayerName }} could not be found on {{ .PlayerPlatform }}."))
+	templateMessageNotFound = template.Must(template.New("playerNotFoundTemplate").Parse("Player {{ .PlayerName }} could not be found on {{ .PlayerPlatform }}. This may be transient or due to incorrect information."))
 )
 
 func getMessageInternalErrorWithCtx(ctx context.Context) string {

@@ -19,8 +19,7 @@ type CommanderConfig struct {
 	}
 
 	FlareSolverr struct {
-		URL                  string
-		SessionMaxAgeSeconds int
+		URL string
 	}
 
 	TTL struct {
