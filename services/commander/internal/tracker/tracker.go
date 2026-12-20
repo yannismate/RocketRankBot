@@ -61,18 +61,20 @@ var (
 	errHTTP        = errors.New("upstream HTTP error")
 	errParsing     = errors.New("Rocket League Garage profile parsing error")
 	errSessionGone = errors.New("FlareSolverr session does not exist")
+	errSessionDead = errors.New("FlareSolverr browser session crashed or disconnected")
 	errSearchStore = errors.New("profile search history error")
 )
 
 type Client struct {
-	endpoint string
-	http     *http.Client
-	history  SearchHistory
-	slot     chan struct{}
-	session  string
-	closed   bool
-	retryAt  time.Time
-	blocked  error
+	endpoint    string
+	http        *http.Client
+	history     SearchHistory
+	slot        chan struct{}
+	session     string
+	sessionDead bool
+	closed      bool
+	retryAt     time.Time
+	blocked     error
 }
 
 type solution struct {
@@ -102,11 +104,15 @@ func (client *Client) Close() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
 	defer cancel()
-	_, err := client.callSolver(ctx, solverRequest{Command: "sessions.destroy", Session: client.session})
-	if err != nil && !errors.Is(err, errSessionGone) {
+	return client.destroySession(ctx)
+}
+
+func (client *Client) destroySession(ctx context.Context) error {
+	if _, err := client.callSolver(ctx, solverRequest{Command: "sessions.destroy", Session: client.session}); err != nil && !errors.Is(err, errSessionGone) {
 		return fmt.Errorf("destroy FlareSolverr session %s: %w", client.session, err)
 	}
 	client.session = ""
+	client.sessionDead = false
 	return nil
 }
 
@@ -149,13 +155,21 @@ func (client *Client) GetRanks(ctx context.Context, platform, identifier string)
 		return nil, fmt.Errorf("%w: retry after %s", client.blocked, client.retryAt.UTC().Format(time.RFC3339))
 	}
 
-	target := profileURL + platform + "/" + url.PathEscape(identifier)
-	page, err := client.getPage(ctx, target)
-	if err == nil {
-		ranks, err = parseProfile(page)
+	if client.sessionDead {
+		if err := client.destroySession(ctx); err != nil {
+			return nil, errors.Join(ErrUnavailable, err)
+		}
 	}
-	if errors.Is(err, ErrNotFound) && client.history != nil {
-		ranks, page, err = client.searchMissingProfile(ctx, platform, identifier)
+	var page *solution
+	for attempt := 0; attempt < 2; attempt++ {
+		ranks, page, err = client.lookup(ctx, platform, identifier)
+		if !errors.Is(err, errSessionDead) {
+			break
+		}
+		client.sessionDead = true
+		if cleanupErr := client.destroySession(ctx); cleanupErr != nil {
+			return nil, errors.Join(ErrUnavailable, err, cleanupErr)
+		}
 	}
 	switch {
 	case err == nil, errors.Is(err, ErrNotFound):
@@ -175,7 +189,23 @@ func (client *Client) GetRanks(ctx context.Context, platform, identifier string)
 	return nil, errors.Join(ErrUnavailable, err)
 }
 
+func (client *Client) lookup(ctx context.Context, platform, identifier string) (*Ranks, *solution, error) {
+	target := profileURL + platform + "/" + url.PathEscape(identifier)
+	page, err := client.getPage(ctx, target)
+	var ranks *Ranks
+	if err == nil {
+		ranks, err = parseProfile(page)
+	}
+	if errors.Is(err, ErrNotFound) && client.history != nil {
+		return client.searchMissingProfile(ctx, platform, identifier)
+	}
+	return ranks, page, err
+}
+
 func (client *Client) getPage(ctx context.Context, target string) (*solution, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	deadline, _ := ctx.Deadline()
 	timeout := (time.Until(deadline) * 3 / 4).Milliseconds()
 	if timeout < 1 {
@@ -235,6 +265,8 @@ func (client *Client) callSolver(ctx context.Context, request solverRequest) (_ 
 		switch {
 		case request.Command == "sessions.destroy" && strings.Contains(message, "the session doesn't exist"):
 			return nil, errSessionGone
+		case request.Command == "request.get" && browserSessionFailed(message):
+			return nil, fmt.Errorf("%w: %s", errSessionDead, result.Message)
 		case strings.Contains(message, "captcha detected"), strings.Contains(message, "cloudflare has blocked this request"):
 			return nil, ErrChallenge
 		case strings.Contains(message, "error solving the challenge. timeout after"):
@@ -249,6 +281,19 @@ func (client *Client) callSolver(ctx context.Context, request solverRequest) (_ 
 		return nil, fmt.Errorf("%w: missing page solution", errSolver)
 	}
 	return result.Solution, nil
+}
+
+func browserSessionFailed(message string) bool {
+	for _, failure := range []string{
+		"tab crashed", "session deleted because of page crash", "invalid session id",
+		"chrome not reachable", "not connected to devtools", "target window already closed",
+		"disconnected: unable to connect to renderer",
+	} {
+		if strings.Contains(message, "message: "+failure) {
+			return true
+		}
+	}
+	return false
 }
 
 func retryDelay(header string, now time.Time) time.Duration {
@@ -275,6 +320,8 @@ func requestErrorCode(err error) string {
 		return "stats_pending"
 	case errors.Is(err, errSessionGone):
 		return "already_gone"
+	case errors.Is(err, errSessionDead):
+		return "session_crashed"
 	case errors.Is(err, errSearchStore):
 		return "search_history_error"
 	case errors.Is(err, context.DeadlineExceeded):

@@ -144,6 +144,83 @@ func TestLookupBacksOffAndRecovers(t *testing.T) {
 	}
 }
 
+func TestLookupRecoversFromBrowserCrash(t *testing.T) {
+	const crash = "Error: Error solving the challenge. Message: tab crashed\n  (Session info: chrome=152.0.7977.82)"
+	type step struct {
+		command string
+		session int
+		message string
+	}
+	for _, tt := range []struct {
+		name  string
+		steps []step
+		want  []error
+	}{
+		{"reuses replacement across lookups", []step{
+			{"request.get", 0, crash}, {"sessions.destroy", 0, ""},
+			{"request.get", 1, ""}, {"request.get", 1, ""}, {"sessions.destroy", 1, ""},
+		}, []error{nil, nil}},
+		{"retries cleanup before opening replacement", []step{
+			{"request.get", 0, crash}, {"sessions.destroy", 0, "cleanup unavailable"},
+			{"sessions.destroy", 0, "Error: The session doesn't exist."},
+			{"request.get", 1, ""}, {"sessions.destroy", 1, ""},
+		}, []error{errSessionDead, nil}},
+		{"cleans up both crashes without a third attempt", []step{
+			{"request.get", 0, crash}, {"sessions.destroy", 0, ""},
+			{"request.get", 1, "Message: invalid session id"}, {"sessions.destroy", 1, ""},
+		}, []error{errSessionDead}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			var sessions [2]string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req solverRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				index := int(calls.Add(1)) - 1
+				if index >= len(tt.steps) {
+					t.Errorf("unexpected extra call: %s", req.Command)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				step := tt.steps[index]
+				if sessions[step.session] == "" {
+					sessions[step.session] = req.Session
+				}
+				if req.Command != step.command || req.Session == "" || req.Session != sessions[step.session] ||
+					(step.session == 1 && req.Session == sessions[0]) {
+					t.Errorf("call %d: unexpected command or session: %+v", index, req)
+				}
+				response := map[string]any{"status": "ok"}
+				if step.message != "" {
+					w.WriteHeader(http.StatusInternalServerError)
+					response["status"], response["message"] = "error", step.message
+				} else if req.Command == "request.get" {
+					response["solution"] = solution{URL: req.URL, Status: 200, Response: profileHTML}
+				}
+				if err := json.NewEncoder(w).Encode(response); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			client := New(server.URL, nil)
+			for _, want := range tt.want {
+				ranks, err := client.GetRanks(t.Context(), "epic", "player")
+				if !errors.Is(err, want) || (want == nil && (ranks == nil || ranks.DisplayName != "Player & Friend")) {
+					t.Fatalf("GetRanks = (%+v, %v), want error %v", ranks, err, want)
+				}
+			}
+			closeTestClient(t, client)
+			if got := int(calls.Load()); got != len(tt.steps) {
+				t.Errorf("got %d calls, want %d", got, len(tt.steps))
+			}
+		})
+	}
+}
+
 func counterValue(t *testing.T, counter prometheus.Counter) float64 {
 	t.Helper()
 	var sample dto.Metric
